@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>MTA M15 SBS — Manhattan Bus Driver Simulator</title>
+<meta name="description" content="Drive the authentic NYC M15 Select Bus Service (SBS) along 1st Ave and 2nd Ave in Manhattan with real-time WebGL2 shadows, glossy glass reflections, heavy-vehicle physics, dense NYC traffic, and hundreds of animated pedestrians." />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%230039a6'/><text x='32' y='40' font-family='sans-serif' font-size='22' font-weight='800' fill='white' text-anchor='middle'>M15</text></svg>" />
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<canvas id="gl-canvas" tabindex="0"></canvas>
+<div id="cockpit-overlay">
+  <div class="cockpit-visor"></div>
+  <div class="cockpit-pillar-l"></div>
+  <div class="cockpit-pillar-r"></div>
+  <div id="steering-wheel-wrap">
+    <svg viewBox="0 0 200 200" width="196" height="196" fill="none">
+      <circle cx="100" cy="100" r="82" stroke="#111827" stroke-width="18"/>
+      <circle cx="100" cy="100" r="82" stroke="#334155" stroke-width="3.5"/>
+      <line x1="26" y1="100" x2="174" y2="100" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+      <line x1="100" y1="100" x2="100" y2="176" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+      <circle cx="100" cy="100" r="24" fill="#090d16" stroke="#475569" stroke-width="3"/>
+      <text x="100" y="104" font-family="sans-serif" font-size="11" font-weight="800" fill="#94a3b8" text-anchor="middle">MTA</text>
+    </svg>
+  </div>
+</div>
+
+<div class="hud-layer">
+  <div id="top-bar">
+    <div id="route-card" class="hud-glass">
+      <div class="mta-badge">
+        <span class="route-code">M15</span>
+        <span class="route-sub">SBS</span>
+      </div>
+      <div class="route-info">
+        <div class="route-eyebrow">
+          <span id="route-dir">UPTOWN &bull; 1 AV / EAST HARLEM</span>
+          <span id="stop-counter">1 / 10</span>
+          <span id="lap-counter">TRIP 1</span>
+        </div>
+        <div id="next-stop-name" class="route-stop-name">1st Ave &amp; E 14th St (StuyTown)</div>
+        <div class="route-meta">
+          <span id="next-stop-dist" class="pill-dist">170 ft</span>
+          <span id="sched-status" class="pill-sched sched-ok">ON TIME</span>
+          <span id="rush-pill" class="pill-rush active">&#x26A1; PM RUSH</span>
+          <span id="stop-req-pill" class="pill-stopreq">&#x1F514; STOP REQ</span>
+          <span id="pax-waiting">16 waiting</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="top-right">
+      <div id="toolbar" class="hud-glass hud-interactive">
+        <button id="btn-tod" class="tb-btn" title="Time of Day &amp; Daylight Cycle (click to adjust, T to jump)">
+          <span id="tod-icon">&#x1F307;</span>
+          <span id="tod-clock">5:35 PM</span>
+          <span id="tod-phase">PM Rush</span>
+        </button>
+        <button id="btn-auto" class="tb-btn active-auto" title="Toggle Auto Drive Autopilot (P)"><span class="auto-dot"></span>Auto</button>
+        <button id="btn-cam" class="tb-btn" title="Switch Camera (C)">Chase</button>
+        <button id="btn-gps" class="tb-btn active" title="Toggle Road GPS Arrows (G)">GPS</button>
+        <button id="btn-audio" class="tb-btn" title="Toggle Sound (M)">Sound</button>
+        <button id="btn-reset" class="tb-btn" title="Reset Bus to Lane (R)">Reset</button>
+        <button id="btn-help" class="tb-btn" title="Controls (?)">?</button>
+      </div>
+      <div id="tod-popover" class="hud-glass hud-interactive">
+        <div class="tod-pop-head">
+          <span id="tod-pop-time" class="tod-pop-time">5:35 PM</span>
+          <span id="tod-pop-phase" class="tod-pop-sub">PM Rush • Golden Hour</span>
+        </div>
+        <input id="tod-slider" type="range" min="0" max="1439" step="1" value="1055" aria-label="Time of Day"/>
+        <div class="tod-ticks"><span>12A</span><span>6A</span><span>12P</span><span>6P</span><span>12A</span></div>
+        <div class="tod-chip-row">
+          <button class="tod-chip" data-tod-hour="6.00">Dawn</button>
+          <button class="tod-chip" data-tod-hour="8.25">AM Rush</button>
+          <button class="tod-chip" data-tod-hour="12.50">Noon</button>
+          <button class="tod-chip" data-tod-hour="17.58">PM Rush</button>
+          <button class="tod-chip" data-tod-hour="19.50">Dusk</button>
+          <button class="tod-chip" data-tod-hour="23.00">Night</button>
+        </div>
+        <div class="tod-speed-row">
+          <button class="tod-chip" data-tod-speed="0">Pause</button>
+          <button class="tod-chip active" data-tod-speed="1">1&times; Flow</button>
+          <button class="tod-chip" data-tod-speed="2">Fast</button>
+          <button class="tod-chip" data-tod-speed="3">Live NYC</button>
+        </div>
+      </div>
+      <div id="score-strip" class="hud-glass">
+        <div class="stat-cell"><span class="stat-lbl">Onboard</span><span id="stat-pax" class="stat-val">34 / 60</span></div>
+        <div class="stat-cell"><span class="stat-lbl">Served</span><span id="stat-served" class="stat-val">0</span></div>
+        <div class="stat-cell"><span class="stat-lbl">Comfort</span><span id="stat-comfort" class="stat-val">100%</span></div>
+        <div class="stat-cell"><span class="stat-lbl">Score</span><span id="stat-score" class="stat-val">0</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live MTA Bus Door-Cam CCTV Monitor (auto-appears when doors open!) -->
+  <div id="doorcam-monitor" aria-live="polite">
+    <div class="dc-header">
+      <span class="dc-title"><span id="dc-rec-dot" class="dc-rec-dot"></span><span id="dc-cam-label">CAM 02 &bull; FRONT DOOR</span></span>
+      <button id="btn-dc-angle" class="dc-angle-btn" title="Switch Door-Cam Angle">Front Door</button>
+    </div>
+    <div id="doorcam-viewport">
+      <canvas id="doorcam-canvas" width="320" height="172" style="width:100%;height:100%;display:block;"></canvas>
+      <div class="dc-scanlines"></div>
+      <div class="dc-bracket dc-b-tl"></div>
+      <div class="dc-bracket dc-b-tr"></div>
+      <div class="dc-bracket dc-b-bl"></div>
+      <div class="dc-bracket dc-b-br"></div>
+      <div class="dc-osd-top">
+        <span class="dc-osd-rec">&#x25CF; LIVE CCTV</span>
+        <span id="dc-clock">5:35 PM</span>
+      </div>
+      <div class="dc-osd-bot">
+        <span id="dc-stop-label">ALL-DOOR SBS</span>
+        <span id="dc-door-state">DOORS OPEN &bull; KNEELING</span>
+      </div>
+    </div>
+    <div class="dc-footer">
+      <span id="dc-in-count" class="dc-pill-in">&#x2191; 0 BOARDING</span>
+      <span id="dc-out-count" class="dc-pill-out">&#x2193; 0 EXITING</span>
+      <span id="dc-status" class="dc-pill-st">LIVE</span>
+    </div>
+  </div>
+
+  <div id="center-alerts">
+    <div id="stop-req-banner">
+      <span class="stop-req-led">&#x1F514; STOP REQUESTED</span>
+      <span id="stop-req-detail" class="stop-req-sub">Next Stop &bull; Passenger Exiting</span>
+    </div>
+    <div id="stop-prompt">
+      <span id="stop-prompt-text">Aligned in Bus Stop — Press <span class="kbd">E</span> to Open Doors</span>
+      <div id="boarding-bar-wrap"><div id="boarding-bar-fill"></div></div>
+    </div>
+    <div id="toast-feed"></div>
+  </div>
+
+  <div id="touch-controls">
+    <div class="touch-group">
+      <button class="touch-btn" id="tc-left">&#9664;</button>
+      <button class="touch-btn" id="tc-right">&#9654;</button>
+    </div>
+    <div class="touch-group">
+      <button class="touch-btn" id="tc-doors" style="font-size:12px;">DOOR</button>
+      <button class="touch-btn" id="tc-brake" style="font-size:13px;">BRK</button>
+      <button class="touch-btn" id="tc-gas" style="font-size:13px;">GAS</button>
+    </div>
+  </div>
+
+  <div id="bottom-hud">
+    <div id="left-status">
+      <div id="auto-status-tag" class="auto-status-tag hud-glass on"><span class="auto-dot"></span><span id="auto-status-text">AUTO &bull; CRUISING</span></div>
+      <div id="pluto-pill" class="hud-glass">
+        <span class="nyc-data-dot"></span>
+        <span id="pluto-text">200–220 1st Ave (3 Addrs) &bull; Brodo, NYC Pharmacy, H &amp; W Hardware</span>
+      </div>
+      <div id="street-plate" class="hud-glass">
+        <span id="cur-street" class="nyc-sign">1ST AVE</span>
+        <span id="bus-lane-ind" class="bus-lane-tag on">BUS ONLY LANE</span>
+      </div>
+    </div>
+
+    <div id="dash-cluster" class="hud-glass hud-interactive">
+      <div class="speedo-ring-wrap">
+        <svg class="speedo-svg" viewBox="0 0 64 64" width="64" height="64">
+          <circle cx="32" cy="32" r="27" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="4.5" stroke-dasharray="127 170" stroke-linecap="round"/>
+          <circle id="speed-arc" cx="32" cy="32" r="27" fill="none" stroke="#38bdf8" stroke-width="4.5" stroke-dasharray="0 170" stroke-linecap="round"/>
+        </svg>
+        <div class="speedo-center">
+          <span id="speed-val">0</span>
+          <span class="speed-unit">MPH</span>
+        </div>
+      </div>
+      <div class="dash-divider"></div>
+      <div class="gear-box">
+        <span id="gear-val">D1</span>
+        <span class="gear-sub">GEAR</span>
+      </div>
+      <div class="dash-divider"></div>
+      <div class="pedal-bars">
+        <div class="bar-row"><span>THR</span><div class="bar-track"><div id="bar-gas" class="bar-fill"></div></div></div>
+        <div class="bar-row"><span>BRK</span><div class="bar-track"><div id="bar-brk" class="bar-fill"></div></div></div>
+        <div class="bar-row"><span>CMF</span><div class="bar-track"><div id="bar-cmf" class="bar-fill" style="width:100%"></div></div></div>
+      </div>
+      <div class="dash-divider"></div>
+      <div class="indicators-col">
+        <div class="ind-row">
+          <button id="ind-left" class="ind-pill" title="Left Signal (Q)">&larr; Q</button>
+          <button id="ind-door" class="ind-pill" title="Open/Close Doors (E)">DOORS [E]</button>
+          <button id="ind-right" class="ind-pill" title="Right Signal (Z)">Z &rarr;</button>
+        </div>
+        <div class="ind-row">
+          <button id="ind-lights" class="ind-pill lit-blue" title="Headlights (L)">LIGHTS [L]</button>
+          <button id="ind-horn" class="ind-pill" title="Bus Horn (H)">HORN [H]</button>
+          <button id="ind-pbrk" class="ind-pill" title="Air Brake (Space)">BRAKE</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="minimap-wrap" class="hud-glass hud-interactive">
+      <div class="mm-header">
+        <div class="mm-title"><span class="mm-live-dot"></span><span>M15 NAV</span></div>
+        <div class="mm-ctrls">
+          <button id="btn-mm-rot" class="mm-btn active" title="Toggle Heading-Up / North-Up">HDG</button>
+          <button id="btn-mm-zoom" class="mm-btn" title="Cycle Map Zoom">1&times;</button>
+          <button id="btn-mm-exp" class="mm-btn" title="Expand Full Route Map (N)">&#x2922;</button>
+        </div>
+      </div>
+      <canvas id="minimap" width="440" height="440"></canvas>
+      <div class="mm-footer">
+        <span id="mm-nav-text">&uarr; 1ST AVE &bull; STOP 1</span>
+        <span class="mm-legend-dots"><span class="mm-dot" style="background:#ef4444"></span>BUS<span class="mm-dot" style="background:#16a34a;margin-left:4px"></span>SHED</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Welcome / Controls Modal -->
+<div id="overlay-modal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div class="mta-badge" style="width:52px;height:52px;">
+        <span class="route-code" style="font-size:17px;">M15</span>
+        <span class="route-sub">SBS</span>
+      </div>
+      <div>
+        <h1 class="modal-title">MTA M15 SBS &mdash; Manhattan Simulator</h1>
+        <p class="modal-sub">Powered by Live NYC Open Data (PLUTO, DOB Sheds, DOHMH Businesses, LinkNYC &amp; Street Trees)</p>
+      </div>
+    </div>
+
+    <ul class="tips-list">
+      <li><span class="dot-red"></span><span>Glide past Manhattan rush-hour traffic inside the crimson <strong>BUS ONLY</strong> lanes along <strong>1st Ave</strong> &amp; <strong>2nd Ave</strong>.</span></li>
+      <li><span class="dot-blue"></span><span>Dock neatly at glowing <strong>M15 SBS</strong> shelters (with blue off-board kiosks) and press <strong>E</strong> to kneel &amp; board via <strong>all doors</strong>.</span></li>
+      <li><span class="dot-amber"></span><span><strong>Auto Drive</strong> starts active by default (obeying lights, stops &amp; traffic) &mdash; press <strong>WASD</strong> or <strong>Auto [P]</strong> anytime to take manual control.</span></li>
+    </ul>
+
+    <div class="key-grid">
+      <div class="key-row"><span>Accelerate / Brake &amp; Reverse</span><span class="key-cap">W / S or &uarr;/&darr;</span></div>
+      <div class="key-row"><span>Steer Bus (Wide Swing)</span><span class="key-cap">A / D or &larr;/&rarr;</span></div>
+      <div class="key-row"><span>Air Brake / Hold Stop</span><span class="key-cap">SPACE</span></div>
+      <div class="key-row"><span>Kneel &amp; Open / Close Doors</span><span class="key-cap">E</span></div>
+      <div class="key-row"><span>Left / Right Turn Signals</span><span class="key-cap">Q / Z</span></div>
+      <div class="key-row"><span>Auto Drive (Autopilot)</span><span class="key-cap">P</span></div>
+      <div class="key-row"><span>Camera (Chase / Driver / Drone)</span><span class="key-cap">C</span></div>
+      <div class="key-row"><span>Time of Day / Minimap / Horn</span><span class="key-cap">T / N / H</span></div>
+    </div>
+
+    <button id="btn-start" class="start-btn">Start M15 SBS Shift</button>
+  </div>
+</div>
+
+<!-- Collision Game Over Modal -->
+<div id="collision-overlay" role="dialog" aria-modal="true" aria-labelledby="collision-title">
+  <div class="collision-card">
+    <div class="collision-eyebrow">&#x26A0; GAME OVER &bull; M15 SBS SHIFT ENDED</div>
+    <h1 id="collision-title" class="collision-title">COLLISION</h1>
+    <p id="collision-reason" class="collision-reason">Collided with NYC traffic</p>
+    <div class="collision-stats">
+      <div><span class="co-stat-lbl">Score</span><span id="co-score" class="co-stat-val">0</span></div>
+      <div><span class="co-stat-lbl">Served</span><span id="co-served" class="co-stat-val">0</span></div>
+      <div><span class="co-stat-lbl">Trip</span><span id="co-trip" class="co-stat-val">1</span></div>
+      <div><span class="co-stat-lbl">Impact</span><span id="co-speed" class="co-stat-val">0 MPH</span></div>
+    </div>
+    <button id="btn-collision-reset" class="collision-reset-btn">Reset Shift</button>
+    <p class="collision-hint">Press <strong>Enter</strong> or <strong>R</strong> to restart from 1st Ave &amp; E 14th St</p>
+  </div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
