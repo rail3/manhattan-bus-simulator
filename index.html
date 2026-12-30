@@ -10,6 +10,7 @@
 </head>
 <body>
 <canvas id="gl-canvas" tabindex="0"></canvas>
+<canvas id="weather-canvas"></canvas>
 <div id="cockpit-overlay">
   <div class="cockpit-visor"></div>
   <div class="cockpit-pillar-l"></div>
@@ -31,19 +32,22 @@
     <div id="route-card" class="hud-glass">
       <div class="mta-badge">
         <span class="route-code">M15</span>
-        <span class="route-sub">SBS</span>
+        <span id="route-sub-badge" class="route-sub">SBS</span>
       </div>
       <div class="route-info">
         <div class="route-eyebrow">
           <span id="route-dir">UPTOWN &bull; 1 AV / EAST HARLEM</span>
-          <span id="stop-counter">1 / 10</span>
+          <span id="stop-counter">1 / 12</span>
           <span id="lap-counter">TRIP 1</span>
+          <span id="run-id-tag" class="run-id-tag">M15-214</span>
         </div>
         <div id="next-stop-name" class="route-stop-name">1st Ave &amp; E 14th St (StuyTown)</div>
         <div class="route-meta">
           <span id="next-stop-dist" class="pill-dist">170 ft</span>
           <span id="sched-status" class="pill-sched sched-ok">ON TIME</span>
-          <span id="rush-pill" class="pill-rush active">&#x26A1; PM RUSH</span>
+          <span id="headway-pill" class="pill-hw">LDR 5.5m</span>
+          <span id="rush-pill" class="pill-rush active">&#x26A1; PM PEAK</span>
+          <span id="wx-hotspot-pill" class="pill-wx"></span>
           <span id="stop-req-pill" class="pill-stopreq">&#x1F514; STOP REQ</span>
           <span id="pax-waiting">16 waiting</span>
         </div>
@@ -54,30 +58,31 @@
       <div id="toolbar" class="hud-glass hud-interactive">
         <button id="btn-tod" class="tb-btn" title="Time of Day &amp; Daylight Cycle (click to adjust, T to jump)">
           <span id="tod-icon">&#x1F307;</span>
-          <span id="tod-clock">5:35 PM</span>
-          <span id="tod-phase">PM Rush</span>
+          <span id="tod-clock">5:21 PM</span>
+          <span id="tod-phase">PM Peak</span>
         </button>
+        <button id="btn-dispatch" class="tb-btn" title="NYCT Dispatch, Timetable &amp; Real-World Scenarios (Tab)">Dispatch</button>
         <button id="btn-auto" class="tb-btn active-auto" title="Toggle Auto Drive Autopilot (P)"><span class="auto-dot"></span>Auto</button>
         <button id="btn-cam" class="tb-btn" title="Switch Camera (C)">Chase</button>
         <button id="btn-gps" class="tb-btn active" title="Toggle Road GPS Arrows (G)">GPS</button>
         <button id="btn-audio" class="tb-btn" title="Toggle Sound (M)">Sound</button>
         <button id="btn-reset" class="tb-btn" title="Reset Bus to Lane (R)">Reset</button>
-        <button id="btn-help" class="tb-btn" title="Controls (?)">?</button>
+        <button id="btn-help" class="tb-btn" title="Controls &amp; Scenarios (?)">?</button>
       </div>
       <div id="tod-popover" class="hud-glass hud-interactive">
         <div class="tod-pop-head">
-          <span id="tod-pop-time" class="tod-pop-time">5:35 PM</span>
-          <span id="tod-pop-phase" class="tod-pop-sub">PM Rush • Golden Hour</span>
+          <span id="tod-pop-time" class="tod-pop-time">5:21 PM</span>
+          <span id="tod-pop-phase" class="tod-pop-sub">PM Peak &bull; Golden Hour</span>
         </div>
-        <input id="tod-slider" type="range" min="0" max="1439" step="1" value="1055" aria-label="Time of Day"/>
+        <input id="tod-slider" type="range" min="0" max="1439" step="1" value="1041" aria-label="Time of Day"/>
         <div class="tod-ticks"><span>12A</span><span>6A</span><span>12P</span><span>6P</span><span>12A</span></div>
         <div class="tod-chip-row">
           <button class="tod-chip" data-tod-hour="6.00">Dawn</button>
-          <button class="tod-chip" data-tod-hour="8.25">AM Rush</button>
-          <button class="tod-chip" data-tod-hour="12.50">Noon</button>
-          <button class="tod-chip" data-tod-hour="17.58">PM Rush</button>
+          <button class="tod-chip" data-tod-hour="8.05">AM Rush</button>
+          <button class="tod-chip" data-tod-hour="12.25">Noon</button>
+          <button class="tod-chip" data-tod-hour="17.35">PM Rush</button>
           <button class="tod-chip" data-tod-hour="19.50">Dusk</button>
-          <button class="tod-chip" data-tod-hour="23.00">Night</button>
+          <button class="tod-chip" data-tod-hour="1.25">Owl</button>
         </div>
         <div class="tod-speed-row">
           <button class="tod-chip" data-tod-speed="0">Pause</button>
@@ -89,11 +94,117 @@
       <div id="score-strip" class="hud-glass">
         <div class="stat-cell"><span class="stat-lbl">Onboard</span><span id="stat-pax" class="stat-val">34 / 60</span></div>
         <div class="stat-cell"><span class="stat-lbl">Served</span><span id="stat-served" class="stat-val">0</span></div>
+        <div class="stat-cell"><span class="stat-lbl">OTP</span><span id="stat-otp" class="stat-val">100%</span></div>
         <div class="stat-cell"><span class="stat-lbl">Comfort</span><span id="stat-comfort" class="stat-val">100%</span></div>
         <div class="stat-cell"><span class="stat-lbl">Score</span><span id="stat-score" class="stat-val">0</span></div>
       </div>
     </div>
   </div>
+
+  <!-- NYCT Bus Command & Real-Time Schedule Dashboard Drawer (Toggle with Tab or Dispatch button) -->
+  <aside id="dispatch-drawer" class="hud-glass hud-interactive" aria-label="NYCT Bus Command Dispatch">
+    <div class="dp-head">
+      <div>
+        <div class="dp-title">NYCT BUS COMMAND &bull; M15 CORRIDOR</div>
+        <div id="dp-run-meta" class="dp-sub">M15-SBS &bull; M15-214 &bull; Bus #5942 &bull; Mother Clara Hale Depot</div>
+        <div id="dp-headway-meta" class="dp-sub-2">Weekday PM PEAK &bull; 5m Headway &bull; 1,920 veh/hr</div>
+      </div>
+      <button id="btn-dp-close" class="dp-close" title="Close Dispatch (Tab)">&times;</button>
+    </div>
+
+    <div class="dp-tabs" role="tablist">
+      <button class="dp-tab active" data-dp-tab="timetable" role="tab">Timetable</button>
+      <button class="dp-tab" data-dp-tab="conditions" role="tab">Traffic &amp; Scenarios</button>
+      <button class="dp-tab" data-dp-tab="radio" role="tab">Radio &amp; KPIs</button>
+    </div>
+
+    <div class="dp-body">
+      <!-- Tab 1: Full 12-Stop MTA Timetable -->
+      <section class="dp-pane active" data-dp-pane="timetable">
+        <table class="dp-tt-table">
+          <thead>
+            <tr>
+              <th>Timepoint &amp; MTA Stop ID</th>
+              <th class="dp-col-num">Sched</th>
+              <th class="dp-col-num">Actual</th>
+              <th class="dp-col-num">Status</th>
+              <th class="dp-col-num">Wait</th>
+            </tr>
+          </thead>
+          <tbody id="dp-tt-body"></tbody>
+        </table>
+      </section>
+
+      <!-- Tab 2: Live 24h NYC DOT Traffic/Ridership + Weather/Day Controls + Scenarios -->
+      <section class="dp-pane" data-dp-pane="conditions">
+        <div class="dp-ctrl-row">
+          <div class="dp-ctrl-group">
+            <span class="dp-lbl">Service Schedule</span>
+            <div class="dp-chip-bar">
+              <button class="dp-chip active" data-dp-day="weekday">Weekday</button>
+              <button class="dp-chip" data-dp-day="saturday">Saturday</button>
+              <button class="dp-chip" data-dp-day="sunday">Sunday</button>
+            </div>
+          </div>
+          <div class="dp-ctrl-group">
+            <span class="dp-lbl">Weather &amp; Traction</span>
+            <div class="dp-chip-bar">
+              <button class="dp-chip active" data-dp-wx="clear">&#x2600;&#xFE0F; Clear</button>
+              <button class="dp-chip" data-dp-wx="rain">&#x1F327;&#xFE0F; Rain</button>
+              <button class="dp-chip" data-dp-wx="fog">&#x1F32B;&#xFE0F; Fog</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dp-card">
+          <div class="dp-card-head">
+            <span>NYC DOT 24h Volume &amp; MTA Ridership</span>
+            <span class="dp-legend"><i class="lg-amber"></i>Traffic <i class="lg-sky"></i>Riders <i class="lg-red"></i>Bus Lane</span>
+          </div>
+          <canvas id="dp-24h-chart" width="420" height="118"></canvas>
+          <div class="dp-cond-grid">
+            <div><span class="dp-kv-l">ATR Volume</span><span id="dp-cond-vol" class="dp-kv-v">—</span></div>
+            <div><span class="dp-kv-l">MTA Speed</span><span id="dp-cond-spd" class="dp-kv-v">—</span></div>
+            <div><span class="dp-kv-l">Bus Lane</span><span id="dp-cond-lane" class="dp-kv-v">—</span></div>
+            <div><span class="dp-kv-l">Pavement</span><span id="dp-cond-wx" class="dp-kv-v">—</span></div>
+          </div>
+        </div>
+
+        <div class="dp-card">
+          <div class="dp-card-head">
+            <span>Headway Spacing &amp; Bus Bunching</span>
+            <span id="dp-hw-state" class="dp-hw-state">&#x2713; EVEN SPACING</span>
+          </div>
+          <div class="dp-hw-track">
+            <div class="dp-hw-bus dp-hw-flw" title="Follower M15">FLW</div>
+            <div id="dp-hw-you" class="dp-hw-bus dp-hw-you" style="left:50%" title="Your M15 Bus">YOU</div>
+            <div class="dp-hw-bus dp-hw-ldr" title="Leader M15">LDR</div>
+          </div>
+          <div class="dp-hw-labels">
+            <span id="dp-hw-follower">Follower -5.5m</span>
+            <span id="dp-hw-leader">Leader +5.5m</span>
+          </div>
+        </div>
+
+        <div class="dp-sec-title">Real-World Manhattan Shift Scenarios</div>
+        <div id="dp-scenario-grid" class="dp-sc-grid"></div>
+      </section>
+
+      <!-- Tab 3: KPI Scorecard & Live NYCT Dispatch Radio -->
+      <section class="dp-pane" data-dp-pane="radio">
+        <div class="dp-kpi-grid">
+          <div class="dp-kpi"><span class="dp-kpi-l">On-Time (OTP)</span><span id="dp-kpi-otp" class="dp-kpi-v">100%</span></div>
+          <div class="dp-kpi"><span class="dp-kpi-l">Headway Reg</span><span id="dp-kpi-hw" class="dp-kpi-v">100%</span></div>
+          <div class="dp-kpi"><span class="dp-kpi-l">Avg Comm MPH</span><span id="dp-kpi-mph" class="dp-kpi-v">0.0 MPH</span></div>
+          <div class="dp-kpi"><span class="dp-kpi-l">ABLE Citations</span><span id="dp-kpi-able" class="dp-kpi-v">0</span></div>
+          <div class="dp-kpi"><span class="dp-kpi-l">ADA Assists</span><span id="dp-kpi-ada" class="dp-kpi-v">0</span></div>
+          <div class="dp-kpi"><span class="dp-kpi-l">Riders Served</span><span id="dp-kpi-served" class="dp-kpi-v">0</span></div>
+        </div>
+        <div class="dp-sec-title">NYCT Bus Command Radio Feed</div>
+        <div id="dp-radio-list" class="dp-radio-list"></div>
+      </section>
+    </div>
+  </aside>
 
   <!-- Live MTA Bus Door-Cam CCTV Monitor (auto-appears when doors open!) -->
   <div id="doorcam-monitor" aria-live="polite">
@@ -110,7 +221,7 @@
       <div class="dc-bracket dc-b-br"></div>
       <div class="dc-osd-top">
         <span class="dc-osd-rec">&#x25CF; LIVE CCTV</span>
-        <span id="dc-clock">5:35 PM</span>
+        <span id="dc-clock">5:21 PM</span>
       </div>
       <div class="dc-osd-bot">
         <span id="dc-stop-label">ALL-DOOR SBS</span>
@@ -216,35 +327,33 @@
   </div>
 </div>
 
-<!-- Welcome / Controls Modal -->
+<!-- Welcome / Scenario & Controls Modal -->
 <div id="overlay-modal">
-  <div class="modal-card">
+  <div class="modal-card modal-card-wide">
     <div class="modal-header">
       <div class="mta-badge" style="width:52px;height:52px;">
         <span class="route-code" style="font-size:17px;">M15</span>
         <span class="route-sub">SBS</span>
       </div>
       <div>
-        <h1 class="modal-title">MTA M15 SBS &mdash; Manhattan Simulator</h1>
-        <p class="modal-sub">Powered by Live NYC Open Data (PLUTO, DOB Sheds, DOHMH Businesses, LinkNYC &amp; Street Trees)</p>
+        <h1 class="modal-title">MTA M15 SBS &mdash; Manhattan Transit Simulator</h1>
+        <p class="modal-sub">Real MTA M15 Schedules, NYC DOT 24h Traffic &amp; Speeds, Headway Bunching, Weather Physics &amp; NYC Open Data</p>
       </div>
     </div>
 
-    <ul class="tips-list">
-      <li><span class="dot-red"></span><span>Glide past Manhattan rush-hour traffic inside the crimson <strong>BUS ONLY</strong> lanes along <strong>1st Ave</strong> &amp; <strong>2nd Ave</strong>.</span></li>
-      <li><span class="dot-blue"></span><span>Dock neatly at glowing <strong>M15 SBS</strong> shelters (with blue off-board kiosks) and press <strong>E</strong> to kneel &amp; board via <strong>all doors</strong>.</span></li>
-      <li><span class="dot-amber"></span><span><strong>Auto Drive</strong> starts active by default (obeying lights, stops &amp; traffic) &mdash; press <strong>WASD</strong> or <strong>Auto [P]</strong> anytime to take manual control.</span></li>
-    </ul>
+    <div class="welcome-sc-head">
+      <span>Select a Real-World Shift Scenario</span>
+      <span class="welcome-sc-hint">Switch anytime in Dispatch [Tab]</span>
+    </div>
+    <div id="welcome-scenario-grid" class="welcome-sc-grid"></div>
 
     <div class="key-grid">
-      <div class="key-row"><span>Accelerate / Brake &amp; Reverse</span><span class="key-cap">W / S or &uarr;/&darr;</span></div>
-      <div class="key-row"><span>Steer Bus (Wide Swing)</span><span class="key-cap">A / D or &larr;/&rarr;</span></div>
-      <div class="key-row"><span>Air Brake / Hold Stop</span><span class="key-cap">SPACE</span></div>
+      <div class="key-row"><span>Drive / Brake &amp; Steer</span><span class="key-cap">W A S D / Arrows</span></div>
+      <div class="key-row"><span>Dispatch, Timetable &amp; Scenarios</span><span class="key-cap">TAB</span></div>
       <div class="key-row"><span>Kneel &amp; Open / Close Doors</span><span class="key-cap">E</span></div>
-      <div class="key-row"><span>Left / Right Turn Signals</span><span class="key-cap">Q / Z</span></div>
       <div class="key-row"><span>Auto Drive (Autopilot)</span><span class="key-cap">P</span></div>
-      <div class="key-row"><span>Camera (Chase / Driver / Drone)</span><span class="key-cap">C</span></div>
-      <div class="key-row"><span>Time of Day / Minimap / Horn</span><span class="key-cap">T / N / H</span></div>
+      <div class="key-row"><span>Air Brake / Signals</span><span class="key-cap">SPACE / Q Z</span></div>
+      <div class="key-row"><span>Camera / Time / Map / Horn</span><span class="key-cap">C / T / N / H</span></div>
     </div>
 
     <button id="btn-start" class="start-btn">Start M15 SBS Shift</button>

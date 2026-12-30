@@ -813,19 +813,35 @@ export class Renderer {
     else if (h >= 9.75 && h < 16.25) { rushLabel = 'MIDDAY'; }
     else if (h >= 19.25 && h < 22.5) { rushLabel = 'EVENING'; }
 
+    const wx = this.weather || 'clear';
+    const skyDark = wx === 'rain' ? 0.58 : (wx === 'fog' ? 0.78 : 1.0);
+    const fogMult = wx === 'rain' ? 1.55 : (wx === 'fog' ? 2.45 : 1.0);
+    const sunMult = wx === 'rain' ? 0.50 : (wx === 'fog' ? 0.68 : 1.0);
+    const shMult  = wx === 'rain' ? 0.35 : (wx === 'fog' ? 0.55 : 1.0);
+    const sc3 = (c, m) => [c[0] * m, c[1] * m, c[2] * m];
+    const baseFog = mix3(a.fogCol, b.fogCol);
+    const fogCol = wx === 'fog'
+      ? [lerp(baseFog[0], 0.62, 0.45), lerp(baseFog[1], 0.68, 0.45), lerp(baseFog[2], 0.74, 0.45)]
+      : (wx === 'rain' ? [baseFog[0] * 0.68, baseFog[1] * 0.74, baseFog[2] * 0.84] : baseFog);
+
     return {
       name, icon, clockStr, hours: h,
-      rushFactor, rushLabel, isRush,
+      rushFactor, rushLabel, isRush, weather: wx,
       sunDir,
-      sunCol: mix3(a.sunCol, b.sunCol),
-      skyTop: mix3(a.skyTop, b.skyTop),
-      skyHor: mix3(a.skyHor, b.skyHor),
-      groundCol: mix3(a.groundCol, b.groundCol),
-      fogCol: mix3(a.fogCol, b.fogCol),
-      fogDensity: lerp(a.fogDensity, b.fogDensity, t),
-      nightFactor: lerp(a.nightFactor, b.nightFactor, t),
-      shadowStrength: lerp(a.shadowStrength, b.shadowStrength, t),
+      sunCol: sc3(mix3(a.sunCol, b.sunCol), sunMult),
+      skyTop: sc3(mix3(a.skyTop, b.skyTop), skyDark),
+      skyHor: sc3(mix3(a.skyHor, b.skyHor), wx === 'rain' ? 0.70 : skyDark),
+      groundCol: sc3(mix3(a.groundCol, b.groundCol), wx === 'rain' ? 0.78 : 1.0),
+      fogCol,
+      fogDensity: lerp(a.fogDensity, b.fogDensity, t) * fogMult,
+      nightFactor: clamp(lerp(a.nightFactor, b.nightFactor, t) + (wx === 'rain' ? 0.22 : 0), 0, 1),
+      shadowStrength: lerp(a.shadowStrength, b.shadowStrength, t) * shMult,
     };
+  }
+
+  setWeather(weatherId) {
+    this.weather = weatherId || 'clear';
+    this.currentTod = this.computeLighting(this.timeOfDay);
   }
 
   setTimeOfDay(hours) {

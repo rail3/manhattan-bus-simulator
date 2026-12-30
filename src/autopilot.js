@@ -2,6 +2,7 @@ import { PI, clamp, lerp, angleDiff } from "./math.js";
 import { Z_TOP, Z_BOT, ROUTE_STOPS, intersections, parkedHazards } from "./city/corridor.js";
 import { idmAccel } from "./entities/traffic.js";
 import { routeState } from "./route.js";
+import { simOps } from "./sim/operations.js";
 
 // =========================================================================
 // 10B. OPEN-SOURCE FRENET OPTIMAL TRAJECTORY PLANNER + STANLEY CONTROLLER
@@ -475,10 +476,15 @@ export class AutoDriver {
         input.autoHold = true; bus.toggleDoors(); this.doorCloseTimer = 0; this.status = 'BOARDING'; return;
       }
       if (bus.doorsOpen && !routeState.boardingDone) {
-        input.autoHold = true; this.status = 'BOARDING'; return;
+        input.autoHold = true; this.status = simOps.adaActive ? 'ADA RAMP' : 'BOARDING'; return;
       }
       if (bus.doorsOpen && routeState.boardingDone) {
-        input.autoHold = true; this.doorCloseTimer += dt; this.status = 'DEPARTING';
+        input.autoHold = true;
+        if (simOps.earlyHoldRemaining > 0.5) {
+          this.status = `HOLD EARLY (${Math.ceil(simOps.earlyHoldRemaining)}s)`;
+          return;
+        }
+        this.doorCloseTimer += dt; this.status = 'DEPARTING';
         if (this.doorCloseTimer >= 0.72) {
           bus.toggleDoors(); this.doorCloseTimer = 0; this.departBlinkTimer = 2.2; this.replanTimer = 1.0;
         }
@@ -511,8 +517,9 @@ export class AutoDriver {
     const sDot0 = Math.max(0, vxBus * ptx + vzBus * ptz);
     const dDot0 = clamp(vxBus * prx + vzBus * prz, -3.0, 3.0);
 
-    // Base speed cap & status
-    let vCap = approachingCorner ? (inCorner ? 5.6 : 7.8) : 11.8;
+    // Base speed cap & status (adapts cautiously to NYC Rain / Marine Fog traction!)
+    const wxCapMult = simOps.weatherId === 'rain' ? 0.86 : (simOps.weatherId === 'fog' ? 0.90 : 1.0);
+    let vCap = (approachingCorner ? (inCorner ? 5.6 : 7.8) : 11.8) * wxCapMult;
     let status = inCorner ? 'TURNING' : 'CRUISING';
     const dockingSoon = (!routeState.boardingDone && stopHeadingOk && stopAlong > -2 && stopAlong < 44 && stopLat < 12);
 

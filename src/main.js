@@ -12,6 +12,12 @@ import { AutoDriver } from "./autopilot.js";
 import { showToast, formatDistUS, detectCurrentStreet } from "./ui/hud-utils.js";
 import { mmCanvas, mmWrap, mmState, drawMinimap } from "./ui/minimap.js";
 import { dcState, syncDoorCamActors, drawDoorCamVideo } from "./ui/door-cam.js";
+import { simOps, formatVariance } from "./sim/operations.js";
+import { initWeatherFX, renderWeatherFX } from "./ui/weather-fx.js";
+import {
+  initDispatchPanel, updateDispatchPanel, toggleDispatchPanel,
+  syncSelectedScenarioCards, isDispatchOpen
+} from "./ui/dispatch-panel.js";
 
 // =========================================================================
 // 11. MAIN APPLICATION LOOP, CAMERAS & INPUT
@@ -20,6 +26,7 @@ const canvas = document.getElementById('gl-canvas');
 const renderer = new Renderer(canvas);
 buildManhattan(renderer);
 updateTrafficLights(0);
+initWeatherFX();
 
 const bus = new Bus();
 const trafficSys = new TrafficSystem();
@@ -56,12 +63,16 @@ const dom = {
   dcInCount: document.getElementById('dc-in-count'),
   dcOutCount: document.getElementById('dc-out-count'),
   dcStatus: document.getElementById('dc-status'),
+  routeSubBadge: document.getElementById('route-sub-badge'),
+  runIdTag: document.getElementById('run-id-tag'),
   routeDir: document.getElementById('route-dir'),
   stopCounter: document.getElementById('stop-counter'),
   lapCounter: document.getElementById('lap-counter'),
   nextStopName: document.getElementById('next-stop-name'),
   nextStopDist: document.getElementById('next-stop-dist'),
   schedStatus: document.getElementById('sched-status'),
+  headwayPill: document.getElementById('headway-pill'),
+  wxHotspotPill: document.getElementById('wx-hotspot-pill'),
   paxWaiting: document.getElementById('pax-waiting'),
   stopReqBanner: document.getElementById('stop-req-banner'),
   stopReqDetail: document.getElementById('stop-req-detail'),
@@ -69,6 +80,7 @@ const dom = {
   rushPill: document.getElementById('rush-pill'),
   statPax: document.getElementById('stat-pax'),
   statServed: document.getElementById('stat-served'),
+  statOtp: document.getElementById('stat-otp'),
   statComfort: document.getElementById('stat-comfort'),
   statScore: document.getElementById('stat-score'),
   indLeft: document.getElementById('ind-left'),
@@ -102,34 +114,39 @@ let lastAutoNight = renderer.currentTod.nightFactor > 0.5;
 let lastRushBand = renderer.currentTod.rushLabel;
 function syncTodUI() {
   const tod = renderer.currentTod;
-  dom.todIcon.textContent = tod.icon;
+  const cond = simOps.conditions;
+  dom.todIcon.textContent = cond.weatherId !== 'clear' ? cond.weather.icon : tod.icon;
   dom.todClock.textContent = tod.clockStr;
-  dom.todPhase.textContent = tod.isRush ? tod.rushLabel : tod.name;
+  dom.todPhase.textContent = cond.servicePeriod;
   dom.todPopTime.textContent = tod.clockStr;
-  dom.todPopPhase.textContent = tod.isRush ? `${tod.rushLabel} • ${tod.name}` : tod.name;
+  dom.todPopPhase.textContent = `${cond.dayLabel} ${cond.servicePeriod} • ${tod.name}`;
   if (document.activeElement !== dom.todSlider) {
     dom.todSlider.value = Math.floor(tod.hours * 60) % 1440;
   }
-  const isNightNow = tod.nightFactor > 0.50;
+  const isNightNow = tod.nightFactor > 0.50 || simOps.weatherId !== 'clear';
   if (isNightNow !== lastAutoNight) {
     lastAutoNight = isNightNow;
     if (isNightNow) bus.headlights = true;
   }
   if (tod.rushLabel !== lastRushBand) {
     lastRushBand = tod.rushLabel;
-    pedSys.syncRushCrowds(tod.rushFactor, routeState.stopIdx, bus, routeState.boardingActive);
+    pedSys.syncRushCrowds(cond.ridership, routeState.stopIdx, bus, routeState.boardingActive);
   }
 }
 function setTodHour(h, showMsg = true) {
   if (renderer.timeSpeedMode === 3) setTodSpeed(1); // leave Live NYC when manually scrubbing
   renderer.setTimeOfDay(h);
   const tod = renderer.currentTod;
-  pedSys.syncRushCrowds(tod.rushFactor, routeState.stopIdx, bus, routeState.boardingActive);
+  simOps.syncHour(tod.hours, routeState.totalServed === 0, routeState.stopIdx);
+  const cond = simOps.conditions;
+  pedSys.syncRushCrowds(cond.ridership, routeState.stopIdx, bus, routeState.boardingActive);
   if (routeState.totalServed === 0 && !routeState.boardingActive) {
-    bus.passengers = tod.isRush ? randInt(32, 42) : (tod.rushFactor >= 0.35 ? randInt(12, 18) : randInt(4, 9));
+    bus.passengers = cond.isRush ? randInt(32, 42) : (cond.ridership >= 0.40 ? randInt(12, 20) : randInt(4, 9));
   }
   syncTodUI();
-  if (showMsg) showToast(`Manhattan Time: ${tod.clockStr} (${tod.isRush ? tod.rushLabel + ' — Heavy Crowds' : tod.name})`, tod.isRush ? 'warn' : 'good');
+  updateHUD(simTime);
+  updateDispatchPanel(simOps, routeState, pedSys, bus);
+  if (showMsg) showToast(`Manhattan Time: ${tod.clockStr} (${cond.servicePeriod} • ${cond.headwayMin}m headway)`, cond.isRush ? 'warn' : 'good');
 }
 function setTodSpeed(mode) {
   renderer.timeSpeedMode = mode;
@@ -138,8 +155,11 @@ function setTodSpeed(mode) {
   });
   if (mode === 3) {
     renderer.updateTimeOfDay(0);
-    pedSys.syncRushCrowds(renderer.currentTod.rushFactor, routeState.stopIdx, bus, routeState.boardingActive);
+    simOps.syncHour(renderer.timeOfDay, routeState.totalServed === 0, routeState.stopIdx);
+    pedSys.syncRushCrowds(simOps.conditions.ridership, routeState.stopIdx, bus, routeState.boardingActive);
     syncTodUI();
+    updateHUD(simTime);
+    updateDispatchPanel(simOps, routeState, pedSys, bus);
     showToast(`Synced to Live NYC Time: ${renderer.currentTod.clockStr}`, 'good');
   }
 }
@@ -273,7 +293,7 @@ function triggerCollisionGameOver(reason, impactMph = 0) {
   if (promptEl) promptEl.style.display = 'none';
 }
 
-function resetFullShift() {
+function resetFullShift(silentToast = false) {
   routeState.gameOver = false;
   routeState.collisionReason = '';
   routeState.stopIdx = 0;
@@ -296,25 +316,82 @@ function resetFullShift() {
   routeState.lastRedLightTime = -10;
   routeState.prevInterInside.clear();
 
+  simOps.resetShiftMetrics(renderer.timeOfDay);
+
   autoDriver.reset();
   setAutoDrive(true, 'silent');
   input.up = input.down = input.left = input.right = input.space = input.horn = false;
   bus.resetToStart();
-  const tod = renderer.currentTod;
-  bus.passengers = tod.isRush ? randInt(32, 40) : (tod.rushFactor >= 0.35 ? randInt(12, 18) : randInt(4, 9));
+  const cond = simOps.conditions;
+  bus.headlights = (renderer.currentTod.nightFactor > 0.45 || simOps.weatherId !== 'clear');
+  bus.passengers = cond.isRush ? randInt(32, 42) : (cond.ridership >= 0.40 ? randInt(12, 20) : randInt(4, 9));
   trafficSys.reset();
-  pedSys.reset(tod.rushFactor);
+  pedSys.reset(cond.ridership);
 
   camState.x = bus.x - 0.45; camState.y = 4.15; camState.z = bus.z + 11.8;
   camState.lx = bus.x; camState.ly = 2.35; camState.lz = bus.z - 12.5;
   if (colOverlay) colOverlay.classList.remove('active');
   const promptEl = document.getElementById('stop-prompt');
   if (promptEl) promptEl.style.display = 'none';
+  syncTodUI();
   updateHUD(simTime);
+  updateDispatchPanel(simOps, routeState, pedSys, bus);
   drawMinimap(bus, trafficSys.cars, simTime);
-  focusGame();
-  showToast('M15 SBS Shift Reset — Auto Drive active (WASD or P for manual)', 'good');
+  if (!silentToast) {
+    focusGame();
+    showToast(`${simOps.conditions.serviceCode} Shift Reset — Auto Drive active (WASD or P for manual)`, 'good');
+  }
 }
+
+function applyScenarioShift(scenarioId, resetBus = true, silent = false) {
+  const sc = simOps.applyScenario(scenarioId, silent);
+  if (renderer.timeSpeedMode === 3) setTodSpeed(1);
+  renderer.setTimeOfDay(sc.hour);
+  renderer.setWeather(sc.weather);
+  syncSelectedScenarioCards(sc.id);
+  if (resetBus) {
+    resetFullShift(true);
+  } else {
+    const cond = simOps.conditions;
+    bus.headlights = (renderer.currentTod.nightFactor > 0.45 || sc.weather !== 'clear');
+    bus.passengers = cond.isRush ? randInt(32, 42) : (cond.ridership >= 0.40 ? randInt(12, 20) : randInt(4, 9));
+    pedSys.reset(cond.ridership);
+    syncTodUI();
+    updateHUD(simTime);
+  }
+  updateDispatchPanel(simOps, routeState, pedSys, bus);
+  return sc;
+}
+
+initDispatchPanel({
+  initialScenarioId: simOps.scenarioId,
+  onScenarioChange: (scId, fromDrawer) => {
+    applyScenarioShift(scId, true, false);
+    if (!fromDrawer) {
+      const startBtn = document.getElementById('btn-start');
+      if (startBtn) startBtn.textContent = `Start ${simOps.conditions.serviceCode} Shift (${simOps.runId})`;
+    }
+  },
+  onDayChange: (dayType) => {
+    simOps.setDayType(dayType, renderer.timeOfDay);
+    pedSys.syncRushCrowds(simOps.conditions.ridership, routeState.stopIdx, bus, routeState.boardingActive);
+    syncTodUI();
+    updateHUD(simTime);
+    updateDispatchPanel(simOps, routeState, pedSys, bus);
+  },
+  onWeatherChange: (wxId) => {
+    simOps.setWeather(wxId, renderer.timeOfDay);
+    renderer.setWeather(wxId);
+    if (wxId !== 'clear') bus.headlights = true;
+    syncTodUI();
+    updateHUD(simTime);
+    updateDispatchPanel(simOps, routeState, pedSys, bus);
+  },
+  onFocusGame: () => focusGame(),
+});
+
+// Sync initial default scenario (PM Rush & Queensboro Gridlock) on load
+applyScenarioShift(simOps.scenarioId, false, true);
 
 document.getElementById('btn-collision-reset').addEventListener('click', () => { sound.init(); resetFullShift(); });
 
@@ -331,7 +408,7 @@ document.getElementById('btn-start').addEventListener('click', () => {
   dom.modal.classList.add('hidden'); sound.init(); dom.btnAudio.classList.add('active');
   setAutoDrive(autoDriver.enabled, 'silent');
   focusGame();
-  showToast(autoDriver.enabled ? 'M15 SBS Auto Drive active — Press WASD or P anytime for manual' : 'M15 SBS Shift Started! Pull ahead into 1st Ave & E 14th St', 'good');
+  showToast(`${simOps.conditions.serviceCode} ${simOps.runId} Started — Press Tab for Dispatch & Timetable`, 'good');
 });
 
 dom.indDoor.addEventListener('click', () => { if (routeState.gameOver) return; sound.init(); bus.toggleDoors(); focusGame(); });
@@ -364,7 +441,18 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.code === 'Escape' || k === 'escape') { dom.modal.classList.toggle('hidden'); return; }
+  if (e.code === 'Tab' || k === 'tab') {
+    e.preventDefault();
+    if (!dom.modal.classList.contains('hidden')) return;
+    toggleDispatchPanel();
+    updateDispatchPanel(simOps, routeState, pedSys, bus);
+    if (!isDispatchOpen()) focusGame();
+    return;
+  }
+  if (e.code === 'Escape' || k === 'escape') {
+    if (isDispatchOpen()) { toggleDispatchPanel(false); focusGame(); return; }
+    dom.modal.classList.toggle('hidden'); return;
+  }
   if (!dom.modal.classList.contains('hidden') && (e.code === 'Enter' || e.code === 'Space' || k === 'enter' || k === ' ')) {
     dom.modal.classList.add('hidden'); sound.init(); dom.btnAudio.classList.add('active'); focusGame(); e.preventDefault(); return;
   }
@@ -441,8 +529,11 @@ function updateHUD(time) {
     dom.plutoText.textContent = bestText;
   }
 
+  const cond = simOps.conditions;
   const stop = ROUTE_STOPS[routeState.stopIdx];
   const distM = Math.max(0, Math.hypot(bus.x - stop.x, bus.z - stop.z));
+  if (dom.routeSubBadge) dom.routeSubBadge.textContent = cond.isSBS ? 'SBS' : 'OWL';
+  if (dom.runIdTag) dom.runIdTag.textContent = simOps.runId;
   dom.routeDir.textContent = stop.dirLabel;
   dom.stopCounter.textContent = `${routeState.stopIdx + 1} / ${ROUTE_STOPS.length}`;
   dom.lapCounter.textContent = `TRIP ${routeState.lap}`;
@@ -458,20 +549,46 @@ function updateHUD(time) {
   }
   if (dom.stopReqPill) dom.stopReqPill.classList.toggle('active', routeState.stopRequested);
   if (dom.rushPill) {
-    const tod = renderer.currentTod;
-    dom.rushPill.classList.toggle('active', tod.isRush);
-    if (tod.isRush) dom.rushPill.textContent = `⚡ ${tod.rushLabel}`;
+    const showBadge = cond.isRush || !cond.isSBS;
+    dom.rushPill.classList.toggle('active', showBadge);
+    if (cond.isRush) dom.rushPill.textContent = `⚡ ${cond.servicePeriod}`;
+    else if (!cond.isSBS) dom.rushPill.textContent = `🦉 M15 OWL`;
   }
 
-  const sched = Math.round(routeState.stopTimer);
-  if (sched >= 0) { dom.schedStatus.textContent = `ON TIME (+${sched}s)`; dom.schedStatus.className = 'pill-sched sched-ok'; }
-  else if (sched > -18) { dom.schedStatus.textContent = `SLIGHT DELAY (${sched}s)`; dom.schedStatus.className = 'pill-sched sched-warn'; }
-  else { dom.schedStatus.textContent = `DELAYED (${sched}s)`; dom.schedStatus.className = 'pill-sched sched-late'; }
+  // Real MTA timetable deviation & Leader headway telemetry!
+  const dev = simOps.currentStopDevSec;
+  dom.schedStatus.textContent = formatVariance(dev);
+  if (Math.abs(dev) <= 25) dom.schedStatus.className = 'pill-sched sched-ok';
+  else if (dev < -25 || dev <= 90) dom.schedStatus.className = 'pill-sched sched-warn';
+  else dom.schedStatus.className = 'pill-sched sched-late';
+
+  if (dom.headwayPill) {
+    const schedHw = Math.max(2, cond.headwayMin);
+    const bunchRisk = simOps.leaderGapMin < schedHw * 0.5 || simOps.followerGapMin < schedHw * 0.5;
+    dom.headwayPill.textContent = `LDR ${simOps.leaderGapMin.toFixed(1)}m`;
+    dom.headwayPill.classList.toggle('warn', bunchRisk);
+  }
+  if (dom.wxHotspotPill) {
+    if (simOps.activeHotspot) {
+      const hsLabel = simOps.activeHotspot.id === 'queensboro' ? 'QUEENSBORO'
+        : simOps.activeHotspot.id === 'un_plaza' ? 'UN PLAZA'
+        : simOps.activeHotspot.id === 'midtown_tunnel' ? 'MIDTOWN TUN'
+        : 'ABLE ZONE';
+      dom.wxHotspotPill.textContent = `⚠ ${hsLabel}`;
+      dom.wxHotspotPill.className = 'pill-wx active warn';
+    } else if (simOps.weatherId !== 'clear') {
+      dom.wxHotspotPill.textContent = `${cond.weather.icon} ${cond.weather.label.toUpperCase()}`;
+      dom.wxHotspotPill.className = 'pill-wx active';
+    } else {
+      dom.wxHotspotPill.className = 'pill-wx';
+    }
+  }
 
   dom.statPax.textContent = `${bus.passengers} / ${bus.maxPassengers}`;
   dom.statPax.classList.toggle('pax-full', bus.passengers >= bus.maxPassengers * 0.92);
   dom.statPax.classList.toggle('pax-busy', bus.passengers >= bus.maxPassengers * 0.70 && bus.passengers < bus.maxPassengers * 0.92);
   dom.statServed.textContent = routeState.totalServed;
+  if (dom.statOtp) dom.statOtp.textContent = `${simOps.getOtpPct()}%`;
   dom.statComfort.textContent = `${Math.round(bus.comfort)}%`;
   dom.statScore.textContent = routeState.score;
 
@@ -503,10 +620,10 @@ function updateHUD(time) {
       const setTxt = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
       setTxt(dom.dcClock, renderer.currentTod.clockStr);
       setTxt(dom.dcStopLabel, routeState.inStopZone ? stop.name.split('(')[0].trim().toUpperCase() : 'CURBSIDE FEED');
-      setTxt(dom.dcDoorState, bus.doorsOpen ? (bus.doorAnim > 0.85 ? 'DOORS OPEN • KNEELING' : 'DOORS OPENING...') : 'DOORS CLOSING...');
+      setTxt(dom.dcDoorState, simOps.adaActive ? '♿ ADA RAMP DEPLOYED' : (bus.doorsOpen ? (bus.doorAnim > 0.85 ? 'DOORS OPEN • KNEELING' : 'DOORS OPENING...') : 'DOORS CLOSING...'));
       setTxt(dom.dcInCount, `↑ ${inCount} BOARDING`);
       setTxt(dom.dcOutCount, `↓ ${exitingNow} EXITING`);
-      setTxt(dom.dcStatus, routeState.boardingDone ? 'CLEAR' : (routeState.boardingActive ? 'BOARDING' : (bus.doorsOpen ? 'OPEN' : 'CLOSING')));
+      setTxt(dom.dcStatus, simOps.adaActive ? 'ADA RAMP' : (routeState.boardingDone ? 'CLEAR' : (routeState.boardingActive ? 'BOARDING' : (bus.doorsOpen ? 'OPEN' : 'CLOSING'))));
     }
   }
 }
@@ -562,21 +679,25 @@ function loop(nowMs) {
   lastFrameTime = nowMs;
   accum += rawDt;
 
+  const modalHidden = !dom.modal || dom.modal.classList.contains('hidden');
+
   while (accum >= FIXED_DT) {
     if (!routeState.gameOver) {
       simTime += FIXED_DT;
       const todNow = renderer.currentTod;
       updateTrafficLights(simTime);
-      if (autoDriver.enabled && (!dom.modal || dom.modal.classList.contains('hidden'))) {
+      if (autoDriver.enabled && modalHidden) {
         autoDriver.update(FIXED_DT, bus, trafficSys.cars, pedSys.peds, input, simTime);
       } else {
         input.autoActive = false;
       }
       bus.update(FIXED_DT, input, trafficSys.cars, simTime);
       if (!routeState.gameOver) {
-        trafficSys.update(FIXED_DT, bus, pedSys.peds, todNow.rushFactor);
-        pedSys.update(FIXED_DT, bus, simTime, todNow.rushFactor);
+        const rushVal = simOps.conditions.ridership;
+        trafficSys.update(FIXED_DT, bus, pedSys.peds, rushVal);
+        pedSys.update(FIXED_DT, bus, simTime, rushVal);
         updateRouteAndRules(FIXED_DT, bus, pedSys, simTime, todNow);
+        if (modalHidden) simOps.update(FIXED_DT, bus, pedSys, routeState, renderer.timeOfDay);
         syncDoorCamActors(FIXED_DT, bus, pedSys);
       }
     }
@@ -590,7 +711,7 @@ function loop(nowMs) {
   trafficSys.draw(renderer, bus, simTime);
   pedSys.draw(renderer, bus);
 
-  if (!routeState.gameOver) renderer.updateTimeOfDay(rawDt);
+  if (!routeState.gameOver && modalHidden) renderer.updateTimeOfDay(rawDt);
 
   const nf = renderer.currentTod.nightFactor;
   if (nf > 0.25) {
@@ -607,11 +728,13 @@ function loop(nowMs) {
 
   const cam = updateCamera(rawDt);
   renderer.render(cam.ex, cam.ey, cam.ez, cam.cx, cam.cy, cam.cz, cam.fov, bus.x, bus.z, simTime);
+  renderWeatherFX(rawDt, simOps.weatherId, bus.v);
 
   hudAccum += rawDt;
   if (hudAccum >= 0.085) {
     updateHUD(simTime);
     syncTodUI();
+    updateDispatchPanel(simOps, routeState, pedSys, bus);
     drawDoorCamVideo(simTime, { bus, pedSys, renderer, dom, doorCamAngle });
     drawMinimap(bus, trafficSys.cars, simTime);
     hudAccum = 0;
@@ -619,5 +742,12 @@ function loop(nowMs) {
   requestAnimationFrame(loop);
 }
 
-window.__SIM = { bus, trafficSys, pedSys, autoDriver, routeState, renderer, cycleTod, setTodHour, setTodSpeed, cycleCam, toggleAutoDrive, setAutoDrive, toggleMapExpand, cycleMapZoom, toggleMapRot, triggerStopRequest: (n) => triggerStopRequest(bus, n, renderer.currentTod.isRush), triggerCollisionGameOver, resetFullShift };
+window.__SIM = {
+  bus, trafficSys, pedSys, autoDriver, routeState, renderer, simOps,
+  cycleTod, setTodHour, setTodSpeed, cycleCam, toggleAutoDrive, setAutoDrive,
+  toggleMapExpand, cycleMapZoom, toggleMapRot,
+  applyScenarioShift, toggleDispatchPanel,
+  triggerStopRequest: (n) => triggerStopRequest(bus, n, simOps.conditions.isRush),
+  triggerCollisionGameOver, resetFullShift
+};
 requestAnimationFrame(loop);

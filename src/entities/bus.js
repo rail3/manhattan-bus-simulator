@@ -4,6 +4,7 @@ import { TEX } from "../textures.js";
 import { AVENUES, Z_BOT, WORLD_Z_HALF, STREETS, buildingColliders, parkedHazards } from "../city/corridor.js";
 import { showToast } from "../ui/hud-utils.js";
 import { triggerCollisionGameOver } from "../events.js";
+import { simOps } from "../sim/operations.js";
 
 // =========================================================================
 // 6. HIGH-QUALITY BUS PHYSICS & DETAILED MULTI-PART MTA M15 SBS BUS
@@ -82,20 +83,21 @@ export class Bus {
 
     let accel = 0;
     const massFactor = 1.0 / (1.0 + this.passengers * 0.0052);
+    const grip = simOps.conditions ? simOps.conditions.weather.gripMult : 1.0;
     if (this.handbrake) {
       this.throttle = 0; this.brake = 1;
-      accel = speedAbs > 0.05 ? -Math.sign(this.v) * 9.8 : 0;
+      accel = speedAbs > 0.05 ? -Math.sign(this.v) * (9.8 * lerp(0.84, 1.0, grip)) : 0;
       if (speedAbs <= 0.05) this.v = 0;
     } else if (reqGas > 0) {
-      if (this.v < -0.25) { this.throttle = 0; this.brake = 0.85; accel = 8.8; }
+      if (this.v < -0.25) { this.throttle = 0; this.brake = 0.85; accel = 8.8 * grip; }
       else {
         this.throttle = lerp(this.throttle, reqGas, dt * 6); this.brake = 0;
-        accel = this.throttle * lerp(4.9, 1.85, clamp(this.v / this.maxSpeedFwd, 0, 1)) * massFactor;
+        accel = this.throttle * lerp(4.9, 1.85, clamp(this.v / this.maxSpeedFwd, 0, 1)) * massFactor * lerp(0.90, 1.0, grip);
       }
     } else if (reqBrk > 0) {
       if (this.v > 0.15) {
         this.throttle = 0; this.brake = lerp(this.brake, reqBrk, dt * 9);
-        accel = -this.brake * 8.4;
+        accel = -this.brake * (8.4 * grip);
       } else if (input.autoActive) {
         this.throttle = 0; this.brake = reqBrk; this.v = 0; accel = 0;
       } else {
@@ -103,7 +105,7 @@ export class Bus {
       }
     } else if (input.autoActive && input.autoRev > 0) {
       if (this.v > 0.15) {
-        this.throttle = 0; this.brake = 0.7; accel = -6.5;
+        this.throttle = 0; this.brake = 0.7; accel = -6.5 * grip;
       } else if (this.v > -2.1) {
         this.throttle = lerp(this.throttle, 0.35, dt * 5); this.brake = 0; accel = -2.2 * massFactor;
       } else {
@@ -127,7 +129,8 @@ export class Bus {
 
     const yawRate = (this.v / this.wheelbase) * Math.tan(this.steer);
     const latAccel = this.v * yawRate;
-    const clampedYawRate = Math.abs(latAccel) > 5.4 ? Math.sign(yawRate) * (5.4 / Math.max(speedAbs, 1)) : yawRate;
+    const maxLat = 5.4 * lerp(0.80, 1.0, grip);
+    const clampedYawRate = Math.abs(latAccel) > maxLat ? Math.sign(yawRate) * (maxLat / Math.max(speedAbs, 1)) : yawRate;
     this.yaw += clampedYawRate * dt;
     this.x += -Math.sin(this.yaw) * this.v * dt;
     this.z += -Math.cos(this.yaw) * this.v * dt;

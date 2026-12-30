@@ -2,6 +2,7 @@ import { PI, clamp, lerp, rand, randRange, randInt } from "../math.js";
 import { sound } from "../sound.js";
 import { TEX } from "../textures.js";
 import { AVENUES, Z_BOT, WORLD_Z_HALF, STREETS, intersections, parkedHazards } from "../city/corridor.js";
+import { simOps } from "../sim/operations.js";
 
 // =========================================================================
 // 7. TRAFFIC LIGHTS & DENSE MULTI-PART NYC TRAFFIC (155 VEHICLES!)
@@ -248,8 +249,10 @@ export class TrafficSystem {
   }
 
   update(dt, bus, peds, rushFactor = 0.85) {
-    const activeCount = Math.round(lerp(0.32, 1.0, rushFactor) * this.cars.length);
-    const speedScale = lerp(1.08, 0.84, rushFactor);
+    const cond = simOps.conditions;
+    const trafVol = cond ? cond.trafficVolume : rushFactor;
+    const activeCount = Math.round(lerp(0.18, 1.0, trafVol) * this.cars.length);
+    const speedScale = cond ? clamp(cond.speedFactor, 0.48, 1.24) : lerp(1.08, 0.84, rushFactor);
     const AVE_OFFS = [-6, -2, 2, 6];
 
     for (let i = 0; i < this.cars.length; i++) {
@@ -278,9 +281,10 @@ export class TrafficSystem {
       }
 
       const fx = c.axis === 'X' ? c.dir : 0, fz = c.axis === 'Z' ? c.dir : 0;
-      const v0 = c.maxSpeed * speedScale;
+      const hotspotMult = simOps.getLocalTrafficMult(c.x, c.z);
+      const v0 = c.maxSpeed * speedScale * hotspotMult;
       const aMax = (c.kind === 'aibus' || c.kind === 'truck') ? 2.2 : 2.9;
-      const bComf = 3.4;
+      const bComf = cond && cond.weatherId === 'rain' ? 2.8 : 3.4;
       c.honkCd = Math.max(0, c.honkCd - dt);
       c.lcCooldown = Math.max(0, c.lcCooldown - dt);
 

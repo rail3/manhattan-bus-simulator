@@ -4,6 +4,8 @@ import { TEX } from "../textures.js";
 import { AVENUES, Z_BOT, WORLD_Z_HALF, STREETS, ROUTE_STOPS, intersections } from "../city/corridor.js";
 import { routeState } from "../route.js";
 import { triggerCollisionGameOver } from "../events.js";
+import { simOps } from "../sim/operations.js";
+import { M15_STOP_META } from "../data/m15-schedule.js";
 
 // =========================================================================
 // 8. BUSTLING MANHATTAN PEDESTRIANS (~340 NEW YORKERS WITH ARMS, HAIR & BAGS!)
@@ -33,10 +35,10 @@ export class PedestrianSystem {
     this.spawnStopPassengers(rushFactor);
   }
 
-  rushStopCount(rushFactor = 0.85) {
-    if (rushFactor >= 0.72) return randInt(13, 20);
-    if (rushFactor >= 0.35) return randInt(5, 9);
-    return randInt(1, 4);
+  rushStopCount(rushFactor = 0.85, stopIdx = -1) {
+    const w = (stopIdx >= 0 && M15_STOP_META[stopIdx]) ? M15_STOP_META[stopIdx].demandW : 1.0;
+    const base = rushFactor >= 0.72 ? randInt(11, 17) : (rushFactor >= 0.35 ? randInt(5, 9) : randInt(1, 4));
+    return clamp(Math.round(base * w), 1, 22);
   }
 
   makePed(x, z, yaw, role, stopIdx = -1) {
@@ -82,7 +84,7 @@ export class PedestrianSystem {
   }
 
   spawnStopPassengers(rushFactor = 0.95) {
-    for (let i = 0; i < ROUTE_STOPS.length; i++) this.populateStop(i, this.rushStopCount(rushFactor));
+    for (let i = 0; i < ROUTE_STOPS.length; i++) this.populateStop(i, this.rushStopCount(rushFactor, i));
   }
 
   syncRushCrowds(rushFactor, activeStopIdx, bus, boardingActive) {
@@ -90,7 +92,7 @@ export class PedestrianSystem {
       const s = ROUTE_STOPS[i];
       if (i === activeStopIdx && (boardingActive || (bus && Math.hypot(bus.x - s.x, bus.z - s.z) < 22))) continue;
       const cur = this.countWaitingAt(i);
-      const target = this.rushStopCount(rushFactor);
+      const target = this.rushStopCount(rushFactor, i);
       if (cur < target - 2) {
         this.populateStop(i, target - cur);
       } else if (cur > target + 2) {
@@ -149,7 +151,8 @@ export class PedestrianSystem {
     const rxBus = Math.cos(bus.yaw), rzBus = -Math.sin(bus.yaw);
     const fDoorX = bus.x + rxBus * 1.55 + fxBus * 4.65, fDoorZ = bus.z + rzBus * 1.55 + fzBus * 4.65;
     const rDoorX = bus.x + rxBus * 1.55 - fxBus * 0.65, rDoorZ = bus.z + rzBus * 1.55 - fzBus * 0.65;
-    const activeWalkers = Math.round(lerp(0.28, 1.0, rushFactor) * this.walkerCount);
+    const pedFactor = simOps.conditions ? simOps.conditions.pedDensity : rushFactor;
+    const activeWalkers = Math.round(lerp(0.18, 1.0, pedFactor) * this.walkerCount);
     let walkerSeen = 0;
 
     for (let i = 0; i < this.peds.length; i++) {

@@ -3,6 +3,7 @@ import { sound } from "./sound.js";
 import { TEX } from "./textures.js";
 import { ROUTE_STOPS, ROUTE_POLY, intersections } from "./city/corridor.js";
 import { showToast } from "./ui/hud-utils.js";
+import { simOps } from "./sim/operations.js";
 
 // =========================================================================
 // 9. ROUTE, ALL-DOOR BOARDING, RED-LIGHT CAMERA & SCORING
@@ -99,7 +100,8 @@ export function updateRouteAndRules(dt, bus, pedSys, now, tod = null) {
         setPrompt('flex', false, 'none', -1, `Stopped at <strong>${stop.name}</strong>${reqNote} &mdash; Press <span class="kbd">E</span> to Open Doors`);
       } else if (bus.doorsOpen) {
         if (!routeState.boardingActive && !routeState.boardingDone) {
-          routeState.boardingActive = true; routeState.boardedThisStop = 0;
+          routeState.boardingActive = true; routeState.boardedThisStop = 0; routeState.alightedThisStop = 0;
+          simOps.onStopBoardingStart(routeState.stopIdx, bus);
           if (routeState.stopRequested) {
             routeState.stopReqHonoredThisStop = true;
             routeState.alightRemaining = Math.min(bus.passengers, Math.max(1, routeState.stopReqCount));
@@ -110,13 +112,14 @@ export function updateRouteAndRules(dt, bus, pedSys, now, tod = null) {
             routeState.alightRemaining = Math.min(bus.passengers, randInt(isRush ? 3 : 1, Math.max(1, maxAl)));
           }
           routeState.alightTimer = 0.28; routeState.boardDispatchTimer = 0.16;
-          if (pedSys.countWaitingAt(routeState.stopIdx) === 0) pedSys.populateStop(routeState.stopIdx, pedSys.rushStopCount(rushFactor));
+          if (pedSys.countWaitingAt(routeState.stopIdx) === 0) pedSys.populateStop(routeState.stopIdx, pedSys.rushStopCount(rushFactor, routeState.stopIdx));
         }
         if (routeState.boardingActive) {
           if (routeState.alightRemaining > 0) {
             routeState.alightTimer -= dt;
             if (routeState.alightTimer <= 0) {
-              routeState.alightRemaining--; bus.passengers = Math.max(0, bus.passengers - 1);
+              routeState.alightRemaining--; routeState.alightedThisStop = (routeState.alightedThisStop || 0) + 1;
+              bus.passengers = Math.max(0, bus.passengers - 1);
               pedSys.spawnAlightingPassenger(bus);
               routeState.alightTimer = isRush ? 0.28 : 0.44;
             }
@@ -137,32 +140,41 @@ export function updateRouteAndRules(dt, bus, pedSys, now, tod = null) {
           const rem = pedSys.countWaitingAt(routeState.stopIdx);
           const boardingNow = pedSys.countBoardingAt(routeState.stopIdx);
           const busFull = (bus.passengers >= bus.maxPassengers) && (boardingNow === 0);
-          const pct = busFull ? 1 : clamp(routeState.boardedThisStop / Math.max(1, rem + routeState.alightRemaining + routeState.boardedThisStop), 0.12, 1);
-          const boardHtml = isRush
-            ? `Rush-hour all-door SBS boarding at <strong>${stop.name}</strong> (${bus.passengers}/${bus.maxPassengers})...`
-            : `All-door SBS boarding at <strong>${stop.name}</strong>...`;
+          const pct = simOps.adaActive
+            ? clamp(1 - simOps.adaTimer / 7.5, 0.15, 0.96)
+            : (busFull ? 1 : clamp(routeState.boardedThisStop / Math.max(1, rem + routeState.alightRemaining + routeState.boardedThisStop), 0.12, 1));
+          const boardHtml = simOps.adaActive
+            ? `♿ <strong>ADA Wheelchair Ramp Deployed</strong> at <strong>${stop.name}</strong> (${Math.ceil(simOps.adaTimer)}s)...`
+            : isRush
+              ? `Rush-hour all-door SBS boarding at <strong>${stop.name}</strong> (${bus.passengers}/${bus.maxPassengers})...`
+              : `All-door SBS boarding at <strong>${stop.name}</strong>...`;
           setPrompt('flex', true, 'block', Math.round(pct * 100), boardHtml);
 
-          if ((rem === 0 || busFull) && routeState.alightRemaining === 0) {
+          if ((rem === 0 || busFull) && routeState.alightRemaining === 0 && !simOps.adaActive) {
             routeState.boardingActive = false; routeState.boardingDone = true;
+            simOps.onStopComplete(routeState.stopIdx, routeState.boardedThisStop, routeState.alightedThisStop || 0);
             sound.playChime(784, 1046, 0.22);
             const precBonus = Math.round(clamp((1 - dist / 9.8) * 120, 30, 120));
-            const timeBonus = routeState.stopTimer >= -5 ? 80 : 30;
+            const tt = simOps.timetable[routeState.stopIdx];
+            const timeBonus = (tt && tt.status === 'ON_TIME') ? 100 : (routeState.stopTimer >= -5 ? 80 : 30);
             const cmfBonus = Math.round(bus.comfort * 0.5);
             const reqBonus = routeState.stopReqHonoredThisStop ? 100 : 0;
             const rushBonus = (isRush && routeState.boardedThisStop >= 10) ? 40 : 0;
             const totalPts = precBonus + timeBonus + cmfBonus + reqBonus + rushBonus;
             addScore(totalPts);
             const tag = busFull ? `BUS FULL ${bus.maxPassengers}/${bus.maxPassengers}`
+                      : (tt && tt.status === 'ON_TIME') ? 'On-Time Schedule +100'
                       : rushBonus > 0 ? 'Rush Surge +40'
                       : reqBonus > 0 ? 'Stop Request Honored +100'
                       : (precBonus >= 85 ? 'Pinpoint Curb Dock' : 'Good Stop');
             showToast(`Stop Complete! +${totalPts} pts (${tag})`, 'good');
           }
         } else if (routeState.boardingDone) {
-          const doneHtml = bus.passengers >= bus.maxPassengers
-            ? `<strong>BUS FULL (${bus.maxPassengers}/${bus.maxPassengers})</strong> &mdash; Press <span class="kbd">E</span> to Close Doors &amp; Depart`
-            : `All aboard! Press <span class="kbd">E</span> to Close Doors &amp; Depart`;
+          const doneHtml = simOps.earlyHoldRemaining > 0.5
+            ? `<strong>EARLY — HOLD AT TIMEPOINT</strong> (${Math.ceil(simOps.earlyHoldRemaining)}s) or Press <span class="kbd">E</span> to Depart`
+            : bus.passengers >= bus.maxPassengers
+              ? `<strong>BUS FULL (${bus.maxPassengers}/${bus.maxPassengers})</strong> &mdash; Press <span class="kbd">E</span> to Close Doors &amp; Depart`
+              : `All aboard! Press <span class="kbd">E</span> to Close Doors &amp; Depart`;
           setPrompt('flex', false, 'none', -1, doneHtml);
         }
       } else if (!bus.doorsOpen && routeState.boardingDone) {
@@ -170,9 +182,10 @@ export function updateRouteAndRules(dt, bus, pedSys, now, tod = null) {
         routeState.stopIdx = (routeState.stopIdx + 1) % ROUTE_STOPS.length;
         if (routeState.stopIdx === 0) {
           routeState.lap++; addScore(400);
-          showToast(`M15 SBS Trip ${routeState.lap - 1} Complete! +400 pts`, 'good');
+          simOps.onTripComplete(tod ? tod.hours : simOps.conditions.hour);
+          showToast(`M15 SBS Trip ${routeState.lap - 1} Complete! +400 pts (OTP ${simOps.getOtpPct()}%)`, 'good');
         }
-        if (pedSys.countWaitingAt(prevStop) < 3) pedSys.populateStop(prevStop, pedSys.rushStopCount(rushFactor));
+        if (pedSys.countWaitingAt(prevStop) < 3) pedSys.populateStop(prevStop, pedSys.rushStopCount(rushFactor, prevStop));
         routeState.boardingDone = false; routeState.boardingActive = false;
         routeState.stopTimer = ROUTE_STOPS[routeState.stopIdx].schedSec;
         setPrompt('none', false, 'none', -1, null);
@@ -185,7 +198,7 @@ export function updateRouteAndRules(dt, bus, pedSys, now, tod = null) {
     if (routeState.boardingDone) {
       const prevStop = routeState.stopIdx;
       routeState.stopIdx = (routeState.stopIdx + 1) % ROUTE_STOPS.length;
-      if (pedSys.countWaitingAt(prevStop) < 3) pedSys.populateStop(prevStop, pedSys.rushStopCount(rushFactor));
+      if (pedSys.countWaitingAt(prevStop) < 3) pedSys.populateStop(prevStop, pedSys.rushStopCount(rushFactor, prevStop));
       routeState.boardingDone = false; routeState.stopTimer = ROUTE_STOPS[routeState.stopIdx].schedSec;
     }
   }
